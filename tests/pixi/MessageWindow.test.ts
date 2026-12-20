@@ -303,6 +303,35 @@ describe("MessageWindow", () => {
     completeSay(window);
   });
 
+  test("automatic wrapping paginates unspaced text and waits for each confirm", async () => {
+    const input = new ManualWindowInput();
+    window = createMessageWindow({ input });
+    window.setSize(70, 60);
+    await openForInput(window);
+    const text = "A".repeat(30);
+    const snapshots: Array<{ revealedText: string; layoutPageIndex: number; pausedForAdvance: boolean }> = [];
+    window.subscribeMessage((next) => { snapshots.push(next); });
+    const latest = () => snapshots[snapshots.length - 1]!;
+    const done = window.say(null, text, { autoOpen: false, charsPerSecond: 120 });
+    window.update(1, 1000);
+    expect(latest().pausedForAdvance).toBe(true);
+    expect(latest().layoutPageIndex).toBe(0);
+    const first = latest().revealedText;
+    expect(first.length).toBeLessThan(text.length);
+    expect(getVisibleBitmapTexts(window).length).toBeGreaterThan(1);
+    window.update(2, 1000);
+    expect(latest().layoutPageIndex).toBe(0);
+    input.pushAction("confirm");
+    window.update(3, 1000);
+    expect(latest().layoutPageIndex).toBe(1);
+    expect(latest().pausedForAdvance).toBe(true);
+    const second = latest().revealedText;
+    input.pushAction("confirm");
+    window.update(4, 1000);
+    const last = await done;
+    expect(first + second + last.revealedText).toBe(text);
+  });
+
   test("color tokens produce multiple visible BitmapText runs with different tints", async () => {
     window = createMessageWindow();
     const content: WindowTextContent = "{color:FF0000}A{color:00FF00}B";

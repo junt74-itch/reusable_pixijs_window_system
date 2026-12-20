@@ -7,7 +7,7 @@ import { assertMeasurerHasGlyphs } from "../text/fontFallback.ts";
 import { scaleFontMetrics } from "../text/fontMetrics.ts";
 import { flattenRichText, resolveRichTextAlign } from "../text/richText.ts";
 import { layoutRichText } from "../text/TextLayout.ts";
-import type { RichText, TextAlign, WindowTextContent } from "../text/types.ts";
+import type { RichText, TextAlign, TextLayoutResult, WindowTextContent } from "../text/types.ts";
 import { ScrollController } from "../scroll/ScrollController.ts";
 import { ScrollContentClip } from "./ScrollContentClip.ts";
 import { ScrollbarRenderer } from "./ScrollbarRenderer.ts";
@@ -29,6 +29,8 @@ export interface SelectableWindowOptions extends WindowBaseOptions, SelectionCon
   readonly rowGap?: number;
   readonly showScrollbar?: boolean;
   readonly rowOverscanPx?: number;
+  /** Wrap labels into multiple lines and grow each grid row to fit. */
+  readonly wrapLabels?: boolean;
 }
 
 export interface RowBounds {
@@ -99,6 +101,8 @@ export abstract class SelectableWindow<T> extends TextWindowBase {
   private readonly columns: number;
   private readonly rowOverscanPx: number;
   private readonly showScrollbar: boolean;
+  private readonly wrapLabels: boolean;
+  private rowLayouts: TextLayoutResult[] = [];
   private items: readonly SelectableItem<T>[] = [];
   private rowBounds: RowBounds[] = [];
   private pointerDownIndex: number | null = null;
@@ -122,6 +126,7 @@ export abstract class SelectableWindow<T> extends TextWindowBase {
     this.rowGap = options.rowGap ?? 4;
     this.rowOverscanPx = options.rowOverscanPx ?? DEFAULT_ROW_OVERSCAN_PX;
     this.showScrollbar = options.showScrollbar ?? false;
+    this.wrapLabels = options.wrapLabels ?? false;
     this.scrollClip = new ScrollContentClip(host, this.getContentContainer());
     this.scrollBody = new Container();
     this.scrollClip.getViewport().addChild(this.scrollBody);
@@ -155,8 +160,8 @@ export abstract class SelectableWindow<T> extends TextWindowBase {
 
   public setItems(items: readonly SelectableItem<T>[]): void {
     this.items = items;
-    this.controller.setItems(items);
     this.relayoutRows();
+    this.controller.setItems(items);
     this.ensureSelectedVisible();
     this.refreshRowVisuals();
     this.refreshCursor();
@@ -342,18 +347,55 @@ export abstract class SelectableWindow<T> extends TextWindowBase {
 
   private relayoutRows(): void {
     const content = this.getContentBounds();
-    const columnWidth = Math.floor(
-      (content.width - this.columnGap * (this.columns - 1)) / this.columns,
+    // Reserve the scrollbar's 8px track and its margins when wrapping.
+    const availableWidth = content.width - (this.wrapLabels && this.showScrollbar ? 12 : 0);
+    const columnWidth = Math.max(1, Math.floor(
+      (availableWidth - this.columnGap * (this.columns - 1)) / this.columns,
+    ));
+    const style = this.theme.text;
+    const labelContents = this.items.map((item) =>
+      this.wrapLabels ? item.label : truncateLabelAtNewline(item.label),
     );
+    this.ensureMeasurerForContents(labelContents);
+    this.rowLayouts = labelContents.map((labelContent) => {
+      assertMeasurerHasGlyphs(flattenRichText(labelContent).text, this.measurer);
+      return layoutRichText(labelContent, this.measurer, {
+        width: this.wrapLabels ? Math.max(1, columnWidth - 8) : ROW_LABEL_LAYOUT_WIDTH,
+        height: ROW_LABEL_LAYOUT_HEIGHT,
+        style: {
+          fontKey: style.fontKey,
+          fontSize: style.fontSize,
+          scale: style.scale,
+          letterSpacing: style.letterSpacing,
+        },
+        lineSpacing: this.wrapLabels ? style.lineSpacing : 0,
+        align: "left",
+      });
+    });
+    const rowHeights: number[] = [];
+    for (let index = 0; index < this.items.length; index += 1) {
+      const row = Math.floor(index / this.columns);
+      const lines = this.rowLayouts[index]?.lines ?? [];
+      const lastLine = lines[lines.length - 1];
+      const labelHeight = lastLine === undefined ? 0 : lastLine.y + lastLine.height;
+      const height = this.wrapLabels ? Math.max(this.rowHeight, labelHeight + 8) : this.rowHeight;
+      rowHeights[row] = Math.max(rowHeights[row] ?? 0, height);
+    }
+    let y = 0;
+    const rowOffsets = rowHeights.map((height) => {
+      const offset = y;
+      y += height + this.rowGap;
+      return offset;
+    });
     this.rowBounds = this.items.map((_, index) => {
       const column = index % this.columns;
       const row = Math.floor(index / this.columns);
       return {
         index,
         x: column * (columnWidth + this.columnGap),
-        y: row * (this.rowHeight + this.rowGap),
+        y: rowOffsets[row]!,
         width: columnWidth,
-        height: this.rowHeight,
+        height: rowHeights[row]!,
       };
     });
     const last = this.rowBounds[this.rowBounds.length - 1];
@@ -370,7 +412,6 @@ export abstract class SelectableWindow<T> extends TextWindowBase {
   private refreshRowVisuals(): void {
     const visibleRange = this.getVisibleRowRange();
     const style = this.theme.text;
-    this.ensureMeasurerForContents(this.items.map((item) => truncateLabelAtNewline(item.label)));
     let slot = 0;
     for (let index = visibleRange.start; index <= visibleRange.end; index += 1) {
       const item = this.items[index];
@@ -378,51 +419,39 @@ export abstract class SelectableWindow<T> extends TextWindowBase {
       if (item === undefined || bounds === undefined) {
         continue;
       }
-      const labelContent = truncateLabelAtNewline(item.label);
-      const flattened = flattenRichText(labelContent);
-      assertMeasurerHasGlyphs(flattened.text, this.measurer);
+      const layout = this.rowLayouts[index];
+      if (layout === undefined) continue;
       const align = resolveRichTextAlign(item.label);
-      const layout = layoutRichText(labelContent, this.measurer, {
-        width: ROW_LABEL_LAYOUT_WIDTH,
-        height: ROW_LABEL_LAYOUT_HEIGHT,
-        style: {
-          fontKey: style.fontKey,
-          fontSize: style.fontSize,
-          scale: style.scale,
-          letterSpacing: style.letterSpacing,
-        },
-        lineSpacing: 0,
-        align: "left",
-      });
-      const line = layout.lines[0];
-      if (line === undefined) {
-        continue;
-      }
-      const alignOffset = computeRowLabelAlignOffset(align, line.width, bounds.width);
-      for (const run of line.runs) {
-        this.ensureRowLabelCount(slot + 1);
-        const label = this.rowLabels[slot];
-        if (label === undefined) {
-          continue;
+      const lines = this.wrapLabels ? layout.lines : layout.lines.slice(0, 1);
+      const inset = this.wrapLabels ? 4 : 0;
+      for (const line of lines) {
+        // Wrapped rich-text layout already includes alignment in run.x.
+        const alignOffset = this.wrapLabels ? 0 : computeRowLabelAlignOffset(align, line.width, bounds.width);
+        for (const run of line.runs) {
+          this.ensureRowLabelCount(slot + 1);
+          const label = this.rowLabels[slot];
+          if (label === undefined) {
+            continue;
+          }
+          label.style.fontFamily = run.fontKey;
+          label.text = run.text;
+          label.style.fontSize = run.fontSize;
+          label.scale.set(style.scale);
+          label.style.letterSpacing = style.letterSpacing;
+          const runAscent = scaleFontMetrics(
+            this.measurer.fontMetrics(run.fontKey),
+            run.fontSize,
+            style.scale,
+          ).ascent;
+          label.position.set(
+            Math.trunc(bounds.x + inset + alignOffset + run.x),
+            Math.trunc(bounds.y + 4 + line.y + line.ascent - runAscent),
+          );
+          label.tint = item.enabled ? style.tint : 0x888888;
+          label.alpha = item.enabled ? 1 : 0.5;
+          label.visible = true;
+          slot += 1;
         }
-        label.style.fontFamily = run.fontKey;
-        label.text = run.text;
-        label.style.fontSize = run.fontSize;
-        label.scale.set(style.scale);
-        label.style.letterSpacing = style.letterSpacing;
-        const runAscent = scaleFontMetrics(
-          this.measurer.fontMetrics(run.fontKey),
-          run.fontSize,
-          style.scale,
-        ).ascent;
-        label.position.set(
-          Math.trunc(bounds.x + alignOffset + run.x),
-          Math.trunc(bounds.y + 4 + line.ascent - runAscent),
-        );
-        label.tint = item.enabled ? style.tint : 0x888888;
-        label.alpha = item.enabled ? 1 : 0.5;
-        label.visible = true;
-        slot += 1;
       }
     }
     for (let index = slot; index < this.rowLabels.length; index += 1) {

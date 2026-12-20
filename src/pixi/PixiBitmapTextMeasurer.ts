@@ -1,4 +1,4 @@
-import { Assets, BitmapText, Cache, type BitmapFont } from "pixi.js";
+import { Assets, Cache, type BitmapFont } from "pixi.js";
 import { resolveBitmapFontBase } from "../text/fontMetrics.ts";
 import { FallbackBitmapTextMeasurer } from "../text/FallbackBitmapTextMeasurer.ts";
 import type {
@@ -59,8 +59,6 @@ export class PixiBitmapTextMeasurer implements OwnedBitmapTextMeasurer {
   public readonly base: number;
   public readonly fontKeys: readonly string[];
   private readonly font: BitmapFont;
-  private readonly probe: BitmapText | null;
-  private readonly measureFromChars: boolean;
   private destroyed = false;
 
   public constructor(
@@ -81,26 +79,6 @@ export class PixiBitmapTextMeasurer implements OwnedBitmapTextMeasurer {
       chars: pixiCharsForBase(font),
     });
     applyNearestSampling(font);
-
-    let probe: BitmapText | null = null;
-    let measureFromChars = false;
-    try {
-      probe = new BitmapText({
-        text: "",
-        style: {
-          fontFamily: fontKey,
-          fontSize: this.nativeFontSize,
-        },
-        x: -10000,
-        y: -10000,
-      });
-      probe.visible = false;
-    } catch {
-      probe = null;
-      measureFromChars = true;
-    }
-    this.probe = probe;
-    this.measureFromChars = measureFromChars;
   }
 
   public hasGlyph(codePoint: number): boolean {
@@ -126,16 +104,9 @@ export class PixiBitmapTextMeasurer implements OwnedBitmapTextMeasurer {
   }
 
   public measure(text: string, style: BitmapTextMeasureStyle): BitmapTextMeasurement {
-    if (this.measureFromChars || this.probe === null) {
-      return this.measureUsingCharMetrics(text, style);
-    }
-    this.applyStyle(style);
-    this.probe.text = text;
-    const bounds = this.probe.getBounds();
-    return {
-      width: Math.ceil(bounds.width),
-      height: Math.ceil(bounds.height),
-    };
+    // Measure against the loaded glyph advances, not a detached/hidden BitmapText
+    // whose global bounds may be empty. This is also deterministic before render.
+    return this.measureUsingCharMetrics(text, style);
   }
 
   public measureRun(text: string, style: BitmapTextMeasureStyle): BitmapTextMeasurement {
@@ -147,16 +118,6 @@ export class PixiBitmapTextMeasurer implements OwnedBitmapTextMeasurer {
       return;
     }
     this.destroyed = true;
-    this.probe?.destroy();
-  }
-
-  private applyStyle(style: BitmapTextMeasureStyle): void {
-    if (this.probe === null) {
-      return;
-    }
-    this.probe.style.fontSize = style.fontSize;
-    this.probe.scale.set(style.scale);
-    this.probe.style.letterSpacing = style.letterSpacing;
   }
 
   private measureUsingCharMetrics(text: string, style: BitmapTextMeasureStyle): BitmapTextMeasurement {
@@ -166,6 +127,7 @@ export class PixiBitmapTextMeasurer implements OwnedBitmapTextMeasurer {
     const scaleRatio = (style.fontSize / this.nativeFontSize) * style.scale;
     let width = 0;
     let height = 0;
+    let inkRight = 0;
     let previousLetter: string | null = null;
 
     for (let index = 0; index < text.length; index += 1) {
@@ -187,8 +149,10 @@ export class PixiBitmapTextMeasurer implements OwnedBitmapTextMeasurer {
           width += kerning * scaleRatio;
         }
       }
+      const glyphWidth = glyph.texture?.orig.width ?? glyph.texture?.width ?? 0;
+      inkRight = Math.max(inkRight, width + (glyph.xOffset + glyphWidth) * scaleRatio);
       width += glyph.xAdvance * scaleRatio;
-      if (index < text.length - 1 && style.letterSpacing !== 0) {
+      if (index + letter.length < text.length && style.letterSpacing !== 0) {
         width += style.letterSpacing * style.scale;
       }
       const glyphHeight = glyph.texture?.orig.height ?? glyph.texture?.height ?? 0;
@@ -200,7 +164,7 @@ export class PixiBitmapTextMeasurer implements OwnedBitmapTextMeasurer {
     }
 
     return {
-      width: Math.ceil(width),
+      width: Math.ceil(Math.max(width, inkRight)),
       height: Math.ceil(height),
     };
   }
