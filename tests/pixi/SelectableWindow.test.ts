@@ -105,6 +105,10 @@ class TestSelectableWindow extends SelectableWindow<string> {
     return this.scrollBody;
   }
 
+  public getRowsForTest() {
+    return this.getRowBounds();
+  }
+
   public getScrollOffset(): number {
     return this.scrollController.getBounds().offset;
   }
@@ -241,6 +245,28 @@ describe("SelectableWindow", () => {
     expect(scrollBody.y).toBe(Math.trunc(-offset));
     expect(offset).toBeGreaterThan(0);
     expect(SOURCE.includes("Math.trunc(-offset)")).toBe(true);
+  });
+
+  test("wrapLabels renders all lines and gives them one selectable row", async () => {
+    ({ window, input } = createSelectableWindow({ wrapLabels: true }));
+    window.setSize(100, 120);
+    const longLabel = "A".repeat(20);
+    window.setItems([
+      { id: "0", label: longLabel, value: "first", enabled: true },
+      { id: "1", label: "B", value: "second", enabled: true },
+    ]);
+    await openForInput(window);
+    const labels = collectVisibleRowLabels(window).filter((label) => label.text !== "B");
+    expect(labels.length).toBeGreaterThan(1);
+    expect(labels.map((label) => label.text).join("")).toBe(longLabel);
+    const rows = window.getRowsForTest();
+    expect(rows[0]!.height).toBeGreaterThan(16);
+    expect(rows[1]!.y).toBeGreaterThanOrEqual(rows[0]!.height);
+    const secondLine = labels[1]!;
+    const point = window.contentLocalToWorld(secondLine.x + 1, secondLine.y + 1);
+    input.pushPointer(0, 0, point.x, point.y, true, "pressed");
+    input.pushPointer(0, 0, point.x, point.y, false, "released");
+    expect(window.confirmed?.item.value).toBe("first");
   });
 
   test("source has no phaser beginFill or PIXI Text", () => {

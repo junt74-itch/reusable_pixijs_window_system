@@ -181,10 +181,17 @@ describe("PixiBitmapTextMeasurer", () => {
     const measured = measurer.measure("Aあ", style);
     expect(Number.isFinite(measured.width)).toBe(true);
     expect(Number.isFinite(measured.height)).toBe(true);
-    expect(measured.width).toBeGreaterThanOrEqual(0);
+    expect(measured.width).toBe(18);
     expect(measured.height).toBeGreaterThanOrEqual(0);
     expect(Number.isInteger(measured.width)).toBe(true);
     expect(Number.isInteger(measured.height)).toBe(true);
+  });
+
+  test("unspaced Japanese advances grow with character count and scale", () => {
+    const measurer = new PixiBitmapTextMeasurer(host, FONT_KEY);
+    const style = { fontKey: FONT_KEY, fontSize: 12, scale: 1, letterSpacing: 0 };
+    expect(measurer.measure("あ".repeat(30), style).width).toBe(360);
+    expect(measurer.measure("あ".repeat(30), { ...style, scale: 2 }).width).toBe(720);
   });
 
   test("createBitmapTextMeasurer returns PixiBitmapTextMeasurer for one key", () => {
@@ -211,7 +218,7 @@ describe("PixiBitmapTextMeasurer", () => {
     expect(source.includes("new Text(")).toBe(false);
   });
 
-  test("measure implements char-metrics fallback when BitmapText probe cannot be created", () => {
+  test("measure uses glyph metrics independent of hidden BitmapText bounds", () => {
     const source = readFileSync(
       join(import.meta.dir, "../../src/pixi/PixiBitmapTextMeasurer.ts"),
       "utf8",
